@@ -31,7 +31,7 @@ class BackwardEuler(Integrator):
             krylov_dtype=Q.dtype,
             maxiter_linear=10,
             preconditioner=self.preconditioner,
-            verbose=False,
+            verbose=True,
             maxiter=maxiter,
             context=self.context,
             jacobian=self._newton_jacobian(rhs, dt, 1),

@@ -40,6 +40,7 @@ class PreconditionerContext:
     topography: object
     ptopo: object
     fields_shape: tuple[int, ...]
+    rhs_coarse: RhsBundle | None = None
 
 
 PreconditionerFactory = Callable[["PreconditionerContext"], "Preconditioner"]

@@ -72,6 +72,8 @@ class Simulation:
         else:
             self.num_elements_horizontal = self.config.num_elements_horizontal
             self.num_solpts = self.config.num_solpts
+            if str(config) == "config/case5.ini":
+                self.num_solpts_coarse = self.num_solpts - 2
             if self.config.grid_type == "cubed_sphere":
                 self.lambda0 = self.config.lambda0
                 self.phi0 = self.config.phi0
@@ -104,74 +106,167 @@ class Simulation:
 
         self.context.real_dtype = torch.float64
 
-        self.geometry = resolve_geometry(GeometryContext.from_simulation(self))
-        self.process_topo = getattr(self.geometry, "process_topology", None)
-        # Geometry-phase step hooks must exist before init_state_vars, which reads them.
-        self.step_hooks.update(
-            resolve_step_hooks(StepHookContext(config=self.config, geometry=self.geometry), phase=PHASE_GEOMETRY)
-        )
-        operators_double = DFROperators(self.geometry, self.context)
-        self.initial_state = init_state_vars(self.geometry, operators_double, self.config, self.step_hooks)
-
-        self.context.real_dtype = runtime_dtype
-        if runtime_dtype != torch.float64:
-            self.geometry.dtype = runtime_dtype
-            cast_double_arrays(self.geometry, runtime_dtype)
-            if hasattr(self.initial_state.metric, "to_runtime"):
-                self.initial_state.metric.to_runtime(runtime_dtype)
-            else:
-                cast_double_arrays(self.initial_state.metric, runtime_dtype)
-            if self.initial_state.topography is not None:
-                cast_double_arrays(self.initial_state.topography, runtime_dtype)
-            self.initial_state.Q = self.initial_state.Q.to(runtime_dtype)
-
-        self.operators_real = DFROperators(self.geometry, self.context)
-        self.output = resolve_output(
-            OutputContext(
-                config=self.config,
-                context=self.context,
-                geometry=self.geometry,
-                operators=self.operators_real,
-                metric=self.initial_state.metric,
-                topography=self.initial_state.topography,
-                ptopo=self.process_topo,
+        if self.config.case_number == 5:
+            self.geometry, self.geometry_coarse = resolve_geometry(GeometryContext.from_simulation(self))
+            self.process_topo = getattr(self.geometry, "process_topology", None)
+            self.process_topo_coarse = getattr(self.geometry_coarse, "process_topology", None)
+            # Geometry-phase step hooks must exist before init_state_vars, which reads them.
+            self.step_hooks.update(
+                resolve_step_hooks(StepHookContext(config=self.config, geometry=self.geometry), phase=PHASE_GEOMETRY)
             )
-        )
-        self.initial_state.Q, self.starting_step = self._determine_starting_state()
-        if isinstance(self.initial_state.metric, Metric5D) and self.config.enable_schar_mountain:
-            hook = self.step_hooks[ScharMountainHook]
-            if hook.step_to_completion > 0 and self.starting_step > 0:
-                hook.step = min(self.starting_step, hook.step_to_completion)
-                hook.apply(hook.step / hook.step_to_completion)
+            operators_double = DFROperators(self.geometry, self.context)
+            operators_double_coarse = DFROperators(self.geometry_coarse, self.context)
+            self.initial_state = init_state_vars(self.geometry, operators_double, self.config, self.step_hooks)
+            self.initial_state_coarse = init_state_vars(self.geometry_coarse, operators_double_coarse, self.config, self.step_hooks)
 
-        self.Q = self.initial_state.Q.clone()
-        self.step_id = self.starting_step
+            self.context.real_dtype = runtime_dtype
+            if runtime_dtype != torch.float64:
+                self.geometry.dtype = runtime_dtype
+                self.geometry_coarse.dtype = runtime_dtype
+                cast_double_arrays(self.geometry, runtime_dtype)
+                cast_double_arrays(self.geometry_coarse, runtime_dtype)
+                if hasattr(self.initial_state.metric, "to_runtime"):
+                    self.initial_state.metric.to_runtime(runtime_dtype)
+                    self.initial_state_coarse.metric.to_runtime(runtime_dtype)
+                else:
+                    cast_double_arrays(self.initial_state.metric, runtime_dtype)
+                    cast_double_arrays(self.initial_state_coarse.metric, runtime_dtype)
+                if self.initial_state.topography is not None:
+                    cast_double_arrays(self.initial_state.topography, runtime_dtype)
+                    cast_double_arrays(self.initial_state_coarse.topography, runtime_dtype)
+                self.initial_state.Q = self.initial_state.Q.to(runtime_dtype)
+                self.initial_state_coarse.Q = self.initial_state_coarse.Q.to(runtime_dtype)
 
-        self.rhs = resolve_rhs(
-            RhsContext(
-                geom=self.geometry,
-                operators_real=self.operators_real,
-                metric=self.initial_state.metric,
-                topo=self.initial_state.topography,
-                ptopo=self.process_topo,
-                param=self.config,
-                fields_shape=self.initial_state.Q.shape,
+            self.operators_real = DFROperators(self.geometry, self.context)
+            self.operators_real_coarse = DFROperators(self.geometry_coarse, self.context)
+            self.output = resolve_output(
+                OutputContext(
+                    config=self.config,
+                    context=self.context,
+                    geometry=self.geometry,
+                    operators=self.operators_real,
+                    metric=self.initial_state.metric,
+                    topography=self.initial_state.topography,
+                    ptopo=self.process_topo,
+                )
             )
-        )
+            self.initial_state.Q, self.starting_step = self._determine_starting_state()
+            self.initial_state_coarse.Q, self.starting_step = self._determine_starting_state()
+            if isinstance(self.initial_state.metric, Metric5D) and self.config.enable_schar_mountain:
+                hook = self.step_hooks[ScharMountainHook]
+                if hook.step_to_completion > 0 and self.starting_step > 0:
+                    hook.step = min(self.starting_step, hook.step_to_completion)
+                    hook.apply(hook.step / hook.step_to_completion)
 
-        self.preconditioner = resolve_preconditioner(
-            PreconditionerContext(
-                config=self.config,
-                context=self.context,
-                geometry=self.geometry,
-                operators=self.operators_real,
-                rhs=self.rhs,
-                metric=self.initial_state.metric,
-                topography=self.initial_state.topography,
-                ptopo=self.process_topo,
-                fields_shape=self.initial_state.Q.shape,
+            self.Q = self.initial_state.Q.clone()
+            self.Q_coarse = self.initial_state_coarse.Q.clone()
+            self.step_id = self.starting_step
+
+            self.rhs = resolve_rhs(
+                RhsContext(
+                    geom=self.geometry,
+                    operators_real=self.operators_real,
+                    metric=self.initial_state.metric,
+                    topo=self.initial_state.topography,
+                    ptopo=self.process_topo,
+                    param=self.config,
+                    fields_shape=self.initial_state.Q.shape,
+                )
             )
-        )
+            self.rhs_coarse = resolve_rhs(
+                RhsContext(
+                    geom=self.geometry_coarse,
+                    operators_real=self.operators_real_coarse,
+                    metric=self.initial_state_coarse.metric,
+                    topo=self.initial_state_coarse.topography,
+                    ptopo=self.process_topo_coarse,
+                    param=self.config,
+                    fields_shape=self.initial_state_coarse.Q.shape,
+                )
+            )
+            self.preconditioner = resolve_preconditioner(
+                PreconditionerContext(
+                    config=self.config,
+                    context=self.context,
+                    geometry=self.geometry,
+                    operators=self.operators_real,
+                    rhs=self.rhs,
+                    rhs_coarse=self.rhs_coarse,
+                    metric=self.initial_state.metric,
+                    topography=self.initial_state.topography,
+                    ptopo=self.process_topo_coarse,
+                    fields_shape=self.initial_state.Q.shape,
+                )
+             )
+        else:
+            self.geometry = resolve_geometry(GeometryContext.from_simulation(self))
+            self.process_topo = getattr(self.geometry, "process_topology", None)
+            # Geometry-phase step hooks must exist before init_state_vars, which reads them.
+            self.step_hooks.update(
+                resolve_step_hooks(StepHookContext(config=self.config, geometry=self.geometry), phase=PHASE_GEOMETRY)
+            )
+            operators_double = DFROperators(self.geometry, self.context)
+            self.initial_state = init_state_vars(self.geometry, operators_double, self.config, self.step_hooks)
+
+            self.context.real_dtype = runtime_dtype
+            if runtime_dtype != torch.float64:
+                self.geometry.dtype = runtime_dtype
+                cast_double_arrays(self.geometry, runtime_dtype)
+                if hasattr(self.initial_state.metric, "to_runtime"):
+                    self.initial_state.metric.to_runtime(runtime_dtype)
+                else:
+                    cast_double_arrays(self.initial_state.metric, runtime_dtype)
+                if self.initial_state.topography is not None:
+                    cast_double_arrays(self.initial_state.topography, runtime_dtype)
+                self.initial_state.Q = self.initial_state.Q.to(runtime_dtype)
+
+            self.operators_real = DFROperators(self.geometry, self.context)
+            self.output = resolve_output(
+                OutputContext(
+                    config=self.config,
+                    context=self.context,
+                    geometry=self.geometry,
+                    operators=self.operators_real,
+                    metric=self.initial_state.metric,
+                    topography=self.initial_state.topography,
+                    ptopo=self.process_topo,
+                )
+            )
+            self.initial_state.Q, self.starting_step = self._determine_starting_state()
+            if isinstance(self.initial_state.metric, Metric5D) and self.config.enable_schar_mountain:
+                hook = self.step_hooks[ScharMountainHook]
+                if hook.step_to_completion > 0 and self.starting_step > 0:
+                    hook.step = min(self.starting_step, hook.step_to_completion)
+                    hook.apply(hook.step / hook.step_to_completion)
+
+            self.Q = self.initial_state.Q.clone()
+            self.step_id = self.starting_step
+
+            self.rhs = resolve_rhs(
+                RhsContext(
+                    geom=self.geometry,
+                    operators_real=self.operators_real,
+                    metric=self.initial_state.metric,
+                    topo=self.initial_state.topography,
+                    ptopo=self.process_topo,
+                    param=self.config,
+                    fields_shape=self.initial_state.Q.shape,
+                )
+            )
+
+            self.preconditioner = resolve_preconditioner(
+                PreconditionerContext(
+                    config=self.config,
+                    context=self.context,
+                    geometry=self.geometry,
+                    operators=self.operators_real,
+                    rhs=self.rhs,
+                    metric=self.initial_state.metric,
+                    topography=self.initial_state.topography,
+                    ptopo=self.process_topo,
+                    fields_shape=self.initial_state.Q.shape,
+                )
+             )
 
         # State-phase step hooks can now be built (they need the metric and operators).
         self.step_hooks.update(

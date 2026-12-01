@@ -48,17 +48,40 @@ class GeometryContext:
 
     @classmethod
     def from_simulation(cls, sim: Simulation) -> GeometryContext:
-        return cls(
-            config=sim.config,
-            context=sim.context,
-            comm=sim.comm,
-            num_elements_horizontal=sim.num_elements_horizontal,
-            num_solpts=sim.num_solpts,
-            total_num_elements_horizontal=sim.total_num_elements_horizontal,
-            lambda0=getattr(sim, "lambda0", None),
-            phi0=getattr(sim, "phi0", None),
-            alpha0=getattr(sim, "alpha0", None),
-        )
+        if sim.config.case_number == 5:
+            cls_fine = cls(config=sim.config,
+                context=sim.context,
+                comm=sim.comm,
+                num_elements_horizontal=sim.num_elements_horizontal,
+                num_solpts=sim.num_solpts,
+                total_num_elements_horizontal=sim.total_num_elements_horizontal,
+                lambda0=getattr(sim, "lambda0", None),
+                phi0=getattr(sim, "phi0", None),
+                alpha0=getattr(sim, "alpha0", None),
+            )
+            cls_coarse = cls(config=sim.config,
+                context=sim.context,
+                comm=sim.comm,
+                num_elements_horizontal=sim.num_elements_horizontal,
+                num_solpts=sim.num_solpts_coarse,
+                total_num_elements_horizontal=sim.total_num_elements_horizontal,
+                lambda0=getattr(sim, "lambda0", None),
+                phi0=getattr(sim, "phi0", None),
+                alpha0=getattr(sim, "alpha0", None),
+            )
+            return cls_fine, cls_coarse
+        else:
+            return cls(
+                config=sim.config,
+                context=sim.context,
+                comm=sim.comm,
+                num_elements_horizontal=sim.num_elements_horizontal,
+                num_solpts=sim.num_solpts,
+                total_num_elements_horizontal=sim.total_num_elements_horizontal,
+                lambda0=getattr(sim, "lambda0", None),
+                phi0=getattr(sim, "phi0", None),
+                alpha0=getattr(sim, "alpha0", None),
+            )
 
 
 GeometryFactory = Callable[["GeometryContext"], Geometry]
@@ -101,7 +124,7 @@ def validate_lateral_boundary(grid_type: str, lateral_boundary: str) -> None:
         )
 
 
-def resolve_geometry(ctx: GeometryContext) -> Geometry:
+def _resolve_one(ctx: GeometryContext) -> Geometry:
     """Build the geometry for the grid type and equations described by ``ctx``."""
     if ctx.config.grid_file != "":
         # A grid file always describes a 2D cubed-sphere grid, whatever the other options say.
@@ -119,6 +142,11 @@ def resolve_geometry(ctx: GeometryContext) -> Geometry:
         )
     return factory(ctx)
 
+def resolve_geometry(ctx):
+    if isinstance(ctx, tuple):
+        ctx_fine, ctx_coarse = ctx
+        return _resolve_one(ctx_fine), _resolve_one(ctx_coarse)
+    return _resolve_one(ctx)
 
 @register_geometry("cubed_sphere", "shallow_water")
 def _cubed_sphere_2d(ctx: GeometryContext) -> Geometry:
